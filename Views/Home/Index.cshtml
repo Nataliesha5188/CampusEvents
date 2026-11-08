@@ -1,0 +1,35 @@
+﻿@model IEnumerable<CampusEvents.Models.Event>
+
+@{
+    ViewData["Title"] = "Campus Events";
+}
+
+<h1>Campus Events</h1>
+
+<p>Browse upcoming campus events.</p>
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Title</th>
+            <th>Location</th>
+            <th>Start Date</th>
+            <th>Category</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var item in Model)
+        {
+            <tr>
+                <td>
+                    <a asp-controller="Events" asp-action="Details" asp-route-id="@item.Id">
+                        @item.Title
+                    </a>
+                </td>
+                <td>@item.Location</td>
+                <td>@item.StartDateTime</td>
+                <td>@item.Category?.Name</td>
+            </tr>
+        }
+    </tbody>
+</table>

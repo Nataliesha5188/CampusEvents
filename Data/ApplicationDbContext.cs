@@ -1,0 +1,45 @@
+﻿using CampusEvents.Models;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+
+namespace CampusEvents.Data;
+
+public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
+{
+	public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options)
+			: base(options)
+	{
+	}
+
+	public DbSet<Event> Events { get; set; }
+
+	public DbSet<Category> Categories { get; set; }
+
+	public DbSet<Registration> Registrations { get; set; }
+
+	protected override void OnModelCreating(ModelBuilder builder)
+	{
+		base.OnModelCreating(builder);
+
+		builder.Entity<Registration>()
+				.HasOne(registration => registration.Participant)
+				.WithMany(user => user.Registrations)
+				.HasForeignKey(registration => registration.ParticipantId)
+				.OnDelete(DeleteBehavior.Restrict);
+
+		builder.Entity<Registration>()
+				.HasOne(registration => registration.Event)
+				.WithMany(eventItem => eventItem.Registrations)
+				.HasForeignKey(registration => registration.EventId)
+				.OnDelete(DeleteBehavior.Cascade);
+
+		builder.Entity<Registration>()
+				.HasIndex(
+						registration => new
+						{
+							registration.EventId,
+							registration.ParticipantId
+						})
+				.IsUnique();
+	}
+}

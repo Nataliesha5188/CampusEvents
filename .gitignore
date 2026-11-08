@@ -1,0 +1,19 @@
+# Build folders
+bin/
+obj/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# VS Code
+.vscode/
+
+# Database
+app.db
+app.db-shm
+app.db-wal
+
+# Logs
+*.log
