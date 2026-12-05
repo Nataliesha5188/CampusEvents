@@ -13,5 +13,5 @@
 | BR-CAT-001–002 | Application validation and database unique NOCASE index | Duplicate and referenced-category checks |
 | BR-REG-001–004 | Participant, status, time, capacity, duplicate, and transaction checks | Registration service tests |
 | AC-005–010 | Anti-forgery, 404/400/AccessDenied handling, persisted-state checks | Automated and manual evidence |
-| AC-010 (current evidence) | Registration duplicate/capacity, category uniqueness, public HTTP routes, Participant registration/cancellation, Administrator denial, invalid page size, Organizer ownership, dual-role roster access, and cross-owner cancellation preserving ownership | 12 automated tests passing locally against isolated SQLite test databases |
+| AC-010 (current evidence) | Registration duplicate/capacity, category uniqueness, public HTTP routes, Participant registration/cancellation, Administrator denial, invalid page size, Organizer event create/publish/edit/cancel/delete lifecycle, cross-Organizer edit/cancel denial, roster access, and dual-role roster access | 13 automated tests passing locally against isolated SQLite test databases |
 | AC-012 | Azure deployment workflow and live HTTPS smoke test | Workflow implemented; live Azure URL pending resource provisioning and approved OIDC credentials |

@@ -176,6 +176,129 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 	}
 
 	[Fact]
+	public async Task OrganizerCanCreatePublishEditCancelAndDeleteDraft()
+	{
+		var runId = Guid.NewGuid().ToString("N");
+		var ownerId = $"organizer-owner-{runId}";
+		var foreignOwnerId = $"organizer-foreign-{runId}";
+		var participantId = $"event-participant-{runId}";
+		var seededEventId = await SeedEventAsync(ownerId, foreignOwnerId, participantId);
+		int categoryId;
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			categoryId = await context.Events
+				.Where(item => item.Id == seededEventId)
+				.Select(item => item.CategoryId)
+				.SingleAsync();
+		}
+
+		using var client = AuthenticatedClient(ownerId, RoleNames.Organizer);
+		var start = DateTime.Now.AddDays(14);
+		var end = start.AddHours(2);
+		var draftTitle = $"Organizer draft {runId}";
+		var createToken = await GetAntiforgeryTokenAsync(client, "/Events/Create");
+		var createResponse = await PostWithTokenAsync(
+			client,
+			"/Events/Create",
+			createToken,
+			EventForm(draftTitle, categoryId, start, end));
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, createResponse.StatusCode);
+
+		int draftId;
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			var draft = await context.Events.SingleAsync(item => item.Title == draftTitle);
+			Assert.Equal(ownerId, draft.OrganizerId);
+			Assert.Equal(EventStatus.Draft, draft.Status);
+			draftId = draft.Id;
+		}
+
+		var manageToken = await GetAntiforgeryTokenAsync(client, "/Events/Manage");
+		var publishResponse = await PostWithTokenAsync(
+			client,
+			$"/Events/Publish/{draftId}",
+			manageToken);
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, publishResponse.StatusCode);
+
+		var editedTitle = $"Updated event {runId}";
+		var editToken = await GetAntiforgeryTokenAsync(client, $"/Events/Edit/{draftId}");
+		var editResponse = await PostWithTokenAsync(
+			client,
+			$"/Events/Edit/{draftId}",
+			editToken,
+			EventForm(editedTitle, categoryId, start, end));
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, editResponse.StatusCode);
+
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			var editedEvent = await context.Events.SingleAsync(item => item.Id == draftId);
+			Assert.Equal(editedTitle, editedEvent.Title);
+			Assert.Equal(EventStatus.Published, editedEvent.Status);
+		}
+
+		using (var foreignClient = AuthenticatedClient(foreignOwnerId, RoleNames.Organizer))
+		{
+			var foreignToken = await GetAntiforgeryTokenAsync(foreignClient, "/Events/Create");
+			var foreignEditResponse = await PostWithTokenAsync(
+				foreignClient,
+				$"/Events/Edit/{draftId}",
+				foreignToken,
+				EventForm($"Unauthorized edit {runId}", categoryId, start, end));
+			var foreignCancelResponse = await PostWithTokenAsync(
+				foreignClient,
+				$"/Events/Cancel/{draftId}",
+				foreignToken);
+
+			Assert.Equal(System.Net.HttpStatusCode.NotFound, foreignEditResponse.StatusCode);
+			Assert.Equal(System.Net.HttpStatusCode.NotFound, foreignCancelResponse.StatusCode);
+		}
+
+		var cancelToken = await GetAntiforgeryTokenAsync(client, "/Events/Manage");
+		var cancelResponse = await PostWithTokenAsync(
+			client,
+			$"/Events/Cancel/{draftId}",
+			cancelToken);
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, cancelResponse.StatusCode);
+
+		var secondDraftTitle = $"Draft to delete {runId}";
+		var secondCreateToken = await GetAntiforgeryTokenAsync(client, "/Events/Create");
+		var secondCreateResponse = await PostWithTokenAsync(
+			client,
+			"/Events/Create",
+			secondCreateToken,
+			EventForm(secondDraftTitle, categoryId, start, end));
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, secondCreateResponse.StatusCode);
+
+		int secondDraftId;
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			secondDraftId = await context.Events
+				.Where(item => item.Title == secondDraftTitle)
+				.Select(item => item.Id)
+				.SingleAsync();
+		}
+
+		var deleteToken = await GetAntiforgeryTokenAsync(client, $"/Events/Delete/{secondDraftId}");
+		var deleteResponse = await PostWithTokenAsync(
+			client,
+			$"/Events/DeleteConfirmed/{secondDraftId}",
+			deleteToken,
+			new Dictionary<string, string> { ["Id"] = secondDraftId.ToString() });
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, deleteResponse.StatusCode);
+
+		await using var verifyScope = _factory.Services.CreateAsyncScope();
+		var verifyContext = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+		var cancelledEvent = await verifyContext.Events.SingleAsync(item => item.Id == draftId);
+		Assert.Equal(editedTitle, cancelledEvent.Title);
+		Assert.Equal(EventStatus.Cancelled, cancelledEvent.Status);
+		Assert.False(await verifyContext.Events.AnyAsync(item => item.Id == secondDraftId));
+	}
+
+	[Fact]
 	public async Task OrganizerRoster_EnforcesOwnershipAndAllowsDualRoleException()
 	{
 		var runId = Guid.NewGuid().ToString("N");
@@ -233,13 +356,33 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 	private static async Task<HttpResponseMessage> PostWithTokenAsync(
 		HttpClient client,
 		string path,
-		string token)
+		string token,
+		IReadOnlyDictionary<string, string>? fields = null)
 	{
-		using var content = new FormUrlEncodedContent(new Dictionary<string, string>
-		{
-			["__RequestVerificationToken"] = token
-		});
+		var formFields = fields is null
+			? new Dictionary<string, string>()
+			: new Dictionary<string, string>(fields);
+		formFields["__RequestVerificationToken"] = token;
+		using var content = new FormUrlEncodedContent(formFields);
 		return await client.PostAsync(path, content);
+	}
+
+	private static IReadOnlyDictionary<string, string> EventForm(
+		string title,
+		int categoryId,
+		DateTime start,
+		DateTime end)
+	{
+		return new Dictionary<string, string>
+		{
+			["Title"] = title,
+			["Description"] = "Automated organizer lifecycle test event.",
+			["CategoryId"] = categoryId.ToString(),
+			["Location"] = "Test campus",
+			["StartDateTime"] = start.ToString("yyyy-MM-ddTHH:mm"),
+			["EndDateTime"] = end.ToString("yyyy-MM-ddTHH:mm"),
+			["Capacity"] = "4"
+		};
 	}
 
 	private async Task<int> SeedEventAsync(
