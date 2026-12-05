@@ -1,0 +1,18 @@
+@model CampusEvents.Models.Category
+@{
+	ViewData["Title"] = "Delete Category";
+	var isInUse = (bool)(ViewBag.IsInUse ?? false);
+}
+<h1>Delete Category</h1>
+<p>Category: <strong>@Model.Name</strong></p>
+@if (isInUse)
+{
+	<p class="error-message">This Category is in use and cannot be deleted.</p>
+	<a asp-controller="AdminCategories" asp-action="Index" class="button-secondary">Back</a>
+}
+else
+{
+	<form asp-controller="AdminCategories" asp-action="DeleteConfirmed" asp-route-id="@Model.Id" method="post">
+		<button type="submit" class="button-danger">Delete Category</button>
+	</form>
+}

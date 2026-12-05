@@ -48,12 +48,12 @@
                                 </a>
                             </li>
                         }
-                        <li class="nav-item">
-                            <a class="nav-link text-dark" asp-controller="Events" asp-action="Create">Create Event</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link text-dark" asp-controller="Categories" asp-action="Index">Categories</a>
-                        </li>
+                        @if (User.IsInRole(RoleNames.Administrator))
+                        {
+                            <li class="nav-item">
+                                <a class="nav-link text-dark" asp-controller="Admin" asp-action="Index">Administration</a>
+                            </li>
+                        }
                         <li class="nav-item">
                             <a class("nav-link text-dark") asp-controller("Home") asp-action("Privacy")>Privacy</a>
                         </li>

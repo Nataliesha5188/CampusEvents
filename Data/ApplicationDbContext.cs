@@ -21,6 +21,15 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
 	{
 		base.OnModelCreating(builder);
 
+		builder.Entity<Category>(entity =>
+		{
+			entity.Property(category => category.Name)
+				.IsRequired()
+				.HasMaxLength(100)
+				.UseCollation("NOCASE");
+			entity.HasIndex(category => category.Name).IsUnique();
+		});
+
 		builder.Entity<Registration>()
 				.HasOne(registration => registration.Participant)
 				.WithMany(user => user.Registrations)

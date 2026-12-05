@@ -7,9 +7,12 @@ using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
 using CampusEvents.Data;
 using CampusEvents.Models;
+using CampusEvents.Security;
+using Microsoft.AspNetCore.Authorization;
 
 namespace CampusEvents.Controllers
 {
+    [Authorize(Roles = RoleNames.Administrator)]
     public class CategoriesController : Controller
     {
         private readonly ApplicationDbContext _context;
