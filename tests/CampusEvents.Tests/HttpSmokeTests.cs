@@ -79,6 +79,127 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 	}
 
 	[Fact]
+	public async Task AdministratorCanGrantAndRemoveOrganizerRole()
+	{
+		var runId = Guid.NewGuid().ToString("N");
+		var user = await CreateIdentityUserAsync($"role-target-{runId}", "Role Target");
+		using var client = AuthenticatedClient($"admin-{runId}", RoleNames.Administrator);
+
+		var grantToken = await GetAntiforgeryTokenAsync(client, "/AdminUsers");
+		var grantResponse = await PostWithTokenAsync(
+			client,
+			$"/AdminUsers/GrantOrganizer/{user.Id}",
+			grantToken);
+
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, grantResponse.StatusCode);
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+			var savedUser = await userManager.FindByIdAsync(user.Id);
+			Assert.NotNull(savedUser);
+			Assert.True(await userManager.IsInRoleAsync(savedUser, RoleNames.Organizer));
+		}
+
+		var removeToken = await GetAntiforgeryTokenAsync(client, "/AdminUsers");
+		var removeResponse = await PostWithTokenAsync(
+			client,
+			$"/AdminUsers/RemoveOrganizer/{user.Id}",
+			removeToken);
+
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, removeResponse.StatusCode);
+		await using var verifyScope = _factory.Services.CreateAsyncScope();
+		var verifyUserManager = verifyScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+		var verifiedUser = await verifyUserManager.FindByIdAsync(user.Id);
+		Assert.NotNull(verifiedUser);
+		Assert.False(await verifyUserManager.IsInRoleAsync(verifiedUser, RoleNames.Organizer));
+	}
+
+	[Fact]
+	public async Task AdministratorCanManageCategoriesButCannotDeleteCategoryInUse()
+	{
+		var runId = Guid.NewGuid().ToString("N");
+		using var client = AuthenticatedClient($"admin-{runId}", RoleNames.Administrator);
+		var categoryName = $"Admin category {runId}";
+		var createToken = await GetAntiforgeryTokenAsync(client, "/AdminCategories/Create");
+		var createResponse = await PostWithTokenAsync(
+			client,
+			"/AdminCategories/Create",
+			createToken,
+			new Dictionary<string, string> { ["Name"] = $"  {categoryName}  " });
+
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, createResponse.StatusCode);
+		int categoryId;
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			var createdCategory = await context.Categories.SingleAsync(item => item.Name == categoryName);
+			categoryId = createdCategory.Id;
+		}
+
+		var editedName = $"Edited category {runId}";
+		var editToken = await GetAntiforgeryTokenAsync(client, $"/AdminCategories/Edit/{categoryId}");
+		var editResponse = await PostWithTokenAsync(
+			client,
+			$"/AdminCategories/Edit/{categoryId}",
+			editToken,
+			new Dictionary<string, string> { ["Name"] = editedName });
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, editResponse.StatusCode);
+
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			Assert.Equal(editedName,
+				await context.Categories
+					.Where(item => item.Id == categoryId)
+					.Select(item => item.Name)
+					.SingleAsync());
+		}
+
+		var deleteToken = await GetAntiforgeryTokenAsync(client, $"/AdminCategories/Delete/{categoryId}");
+		var deleteResponse = await PostWithTokenAsync(
+			client,
+			$"/AdminCategories/DeleteConfirmed/{categoryId}",
+			deleteToken);
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, deleteResponse.StatusCode);
+
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			Assert.False(await context.Categories.AnyAsync(item => item.Id == categoryId));
+		}
+
+		var seededEventId = await SeedEventAsync(
+			$"category-owner-{runId}",
+			$"category-foreign-{runId}",
+			$"category-participant-{runId}");
+		int inUseCategoryId;
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			inUseCategoryId = await context.Events
+				.Where(item => item.Id == seededEventId)
+				.Select(item => item.CategoryId)
+				.SingleAsync();
+		}
+
+		var inUsePage = await client.GetAsync($"/AdminCategories/Delete/{inUseCategoryId}");
+		Assert.Equal(System.Net.HttpStatusCode.OK, inUsePage.StatusCode);
+		Assert.Contains("This Category is in use and cannot be deleted.",
+			await inUsePage.Content.ReadAsStringAsync());
+
+		var inUseDeleteToken = await GetAntiforgeryTokenAsync(client, "/AdminCategories/Create");
+		var rejectedDeleteResponse = await PostWithTokenAsync(
+			client,
+			$"/AdminCategories/DeleteConfirmed/{inUseCategoryId}",
+			inUseDeleteToken);
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, rejectedDeleteResponse.StatusCode);
+
+		await using var verifyScope = _factory.Services.CreateAsyncScope();
+		var verifyContext = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+		Assert.True(await verifyContext.Categories.AnyAsync(item => item.Id == inUseCategoryId));
+	}
+
+	[Fact]
 	public async Task AdministratorEventList_RejectsInvalidPageSize()
 	{
 		using var client = AuthenticatedClient("admin-1", RoleNames.Administrator);
@@ -436,6 +557,16 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 			EmailConfirmed = true,
 			DisplayName = displayName
 		};
+	}
+
+	private async Task<ApplicationUser> CreateIdentityUserAsync(string id, string displayName)
+	{
+		await using var scope = _factory.Services.CreateAsyncScope();
+		var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+		var user = CreateUser(id, displayName);
+		var result = await userManager.CreateAsync(user, "TestPassword1!");
+		Assert.True(result.Succeeded, string.Join("; ", result.Errors.Select(error => error.Description)));
+		return user;
 	}
 
 	public void Dispose()
