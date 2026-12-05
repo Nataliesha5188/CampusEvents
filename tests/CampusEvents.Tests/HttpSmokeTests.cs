@@ -1,15 +1,30 @@
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Configuration;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.RegularExpressions;
 using CampusEvents.Data;
+using CampusEvents.Models;
+using CampusEvents.Security;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace CampusEvents.Tests;
 
-public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>
+public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDisposable
 {
+	private readonly string _databasePath = Path.Combine(
+		Path.GetTempPath(),
+		$"CampusEventsTests-{Guid.NewGuid():N}.db");
 	private readonly WebApplicationFactory<Program> _factory;
 
 	public HttpSmokeTests(WebApplicationFactory<Program> factory)
@@ -17,13 +32,21 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>
 		_factory = factory.WithWebHostBuilder(builder =>
 		{
 			builder.UseEnvironment("Testing");
-			builder.ConfigureAppConfiguration((_, config) =>
+			builder.ConfigureTestServices(services =>
 			{
-				config.AddInMemoryCollection(new Dictionary<string, string?>
+				services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
+				services.RemoveAll<ApplicationDbContext>();
+				services.AddDbContext<ApplicationDbContext>(
+					options => options.UseSqlite($"Data Source={_databasePath}"));
+
+				services.AddAuthentication(options =>
 				{
-					["ConnectionStrings:DefaultConnection"] =
-						"Data Source=:memory:"
-				});
+					options.DefaultAuthenticateScheme = TestAuthHandler.SchemeName;
+					options.DefaultChallengeScheme = IdentityConstants.ApplicationScheme;
+					options.DefaultForbidScheme = IdentityConstants.ApplicationScheme;
+				}).AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
+					TestAuthHandler.SchemeName,
+					_ => { });
 			});
 		});
 	}
@@ -33,19 +56,218 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>
 	[InlineData("/Events")]
 	[InlineData("/Events/999999")]
 	[InlineData("/Home/Privacy")]
-	public async Task PublicRoutes_ReturnControlledHttpResponses(string path)
+	public async Task PublicRoutes_ReturnExpectedHttpResponses(string path)
+	{
+		using var client = _factory.CreateClient();
+		var response = await client.GetAsync(path);
+		var expected = path == "/Events/999999"
+			? System.Net.HttpStatusCode.NotFound
+			: System.Net.HttpStatusCode.OK;
+
+		Assert.Equal(expected, response.StatusCode);
+	}
+
+	[Fact]
+	public async Task AdministratorRoutes_DenyParticipant()
+	{
+		using var client = AuthenticatedClient("participant-1", "Participant");
+
+		var response = await client.GetAsync("/Admin/Events");
+
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, response.StatusCode);
+		Assert.Equal("/Account/AccessDenied", response.Headers.Location?.AbsolutePath);
+	}
+
+	[Fact]
+	public async Task AdministratorEventList_RejectsInvalidPageSize()
+	{
+		using var client = AuthenticatedClient("admin-1", RoleNames.Administrator);
+
+		var response = await client.GetAsync("/Admin/Events?pageSize=17");
+
+		Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
+	}
+
+	[Fact]
+	public async Task AdministratorCanCancelForeignPublishedEventWithoutChangingOwner()
+	{
+		var runId = Guid.NewGuid().ToString("N");
+		var ownerId = $"organizer-owner-{runId}";
+		var foreignOwnerId = $"organizer-foreign-{runId}";
+		var participantId = $"event-participant-{runId}";
+		var eventId = await SeedEventAsync(ownerId, foreignOwnerId, participantId);
+		using var client = AuthenticatedClient("admin-1", RoleNames.Administrator);
+
+		var listResponse = await client.GetAsync("/Admin/Events");
+		Assert.Equal(System.Net.HttpStatusCode.OK, listResponse.StatusCode);
+		var html = await listResponse.Content.ReadAsStringAsync();
+		var tokenMatch = Regex.Match(
+			html,
+			"name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
+		Assert.True(tokenMatch.Success, "The cancellation form must include an anti-forgery token.");
+
+		using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+		{
+			["__RequestVerificationToken"] = tokenMatch.Groups[1].Value
+		});
+		var cancelResponse = await client.PostAsync(
+			$"/Admin/CancelEvent/{eventId}?page=1&pageSize=10",
+			content);
+
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, cancelResponse.StatusCode);
+		Assert.StartsWith("/Admin/Events", cancelResponse.Headers.Location?.OriginalString);
+
+		await using var scope = _factory.Services.CreateAsyncScope();
+		var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+		var savedEvent = await context.Events.AsNoTracking().SingleAsync(item => item.Id == eventId);
+		Assert.Equal(EventStatus.Cancelled, savedEvent.Status);
+		Assert.Equal(ownerId, savedEvent.OrganizerId);
+	}
+
+	[Fact]
+	public async Task OrganizerRoster_EnforcesOwnershipAndAllowsDualRoleException()
+	{
+		var runId = Guid.NewGuid().ToString("N");
+		var ownerId = $"organizer-owner-{runId}";
+		var foreignOwnerId = $"organizer-foreign-{runId}";
+		var participantId = $"event-participant-{runId}";
+		var eventId = await SeedEventAsync(ownerId, foreignOwnerId, participantId);
+
+		using var ownerClient = AuthenticatedClient(ownerId, RoleNames.Organizer);
+		var ownedResponse = await ownerClient.GetAsync($"/Events/Registrations/{eventId}");
+		var ownedHtml = await ownedResponse.Content.ReadAsStringAsync();
+
+		Assert.Equal(System.Net.HttpStatusCode.OK, ownedResponse.StatusCode);
+		Assert.Contains("Owned event", ownedHtml);
+		Assert.Contains("Test Participant", ownedHtml);
+		Assert.Contains("Remaining capacity", ownedHtml);
+
+		using var foreignClient = AuthenticatedClient(foreignOwnerId, RoleNames.Organizer);
+		var foreignResponse = await foreignClient.GetAsync($"/Events/Registrations/{eventId}");
+		Assert.Equal(System.Net.HttpStatusCode.NotFound, foreignResponse.StatusCode);
+
+		using var dualRoleClient = AuthenticatedClient(
+			foreignOwnerId,
+			$"{RoleNames.Organizer},{RoleNames.Administrator}");
+		var dualRoleResponse = await dualRoleClient.GetAsync($"/Events/Registrations/{eventId}");
+		var dualRoleHtml = await dualRoleResponse.Content.ReadAsStringAsync();
+
+		Assert.Equal(System.Net.HttpStatusCode.OK, dualRoleResponse.StatusCode);
+		Assert.Contains("Owned event", dualRoleHtml);
+	}
+
+	private HttpClient AuthenticatedClient(string userId, string roles)
+	{
+		var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
+		{
+			AllowAutoRedirect = false
+		});
+		client.DefaultRequestHeaders.Add("X-Test-User", userId);
+		client.DefaultRequestHeaders.Add("X-Test-Roles", roles);
+		return client;
+	}
+
+	private async Task<int> SeedEventAsync(
+		string ownerId,
+		string foreignOwnerId,
+		string participantId)
 	{
 		await using var scope = _factory.Services.CreateAsyncScope();
 		var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-		await context.Database.OpenConnectionAsync();
-		await context.Database.MigrateAsync();
+		Assert.Contains(_databasePath, context.Database.GetConnectionString());
 
-		using var client = _factory.CreateClient();
-		var response = await client.GetAsync(path);
+		context.Users.AddRange(
+			CreateUser(ownerId, "Owner Organizer"),
+			CreateUser(foreignOwnerId, "Foreign Organizer"),
+			CreateUser(participantId, "Test Participant"));
 
-		Assert.True(
-			response.StatusCode is System.Net.HttpStatusCode.OK
-				or System.Net.HttpStatusCode.NotFound,
-			$"{path} returned {response.StatusCode}");
+		var eventItem = new Event
+		{
+			Title = "Owned event",
+			Description = "Test event",
+			Location = "Campus",
+			StartDateTime = DateTime.UtcNow.AddDays(2),
+			EndDateTime = DateTime.UtcNow.AddDays(2).AddHours(1),
+			Capacity = 3,
+			Status = EventStatus.Published,
+			Category = new Category { Name = $"Test-{Guid.NewGuid():N}" },
+			OrganizerId = ownerId
+		};
+		context.Events.Add(eventItem);
+		context.Registrations.Add(new Registration
+		{
+			ParticipantId = participantId,
+			Event = eventItem,
+			RegisteredAt = DateTime.UtcNow
+		});
+		await context.SaveChangesAsync();
+
+		return eventItem.Id;
+	}
+
+	private static ApplicationUser CreateUser(string id, string displayName)
+	{
+		var userName = $"{id}-{Guid.NewGuid():N}@test.local";
+		return new ApplicationUser
+		{
+			Id = id,
+			UserName = userName,
+			NormalizedUserName = userName.ToUpperInvariant(),
+			Email = userName,
+			NormalizedEmail = userName.ToUpperInvariant(),
+			EmailConfirmed = true,
+			DisplayName = displayName
+		};
+	}
+
+	public void Dispose()
+	{
+		_factory.Dispose();
+		SqliteConnection.ClearAllPools();
+		foreach (var suffix in new[] { "", "-shm", "-wal" })
+		{
+			var path = _databasePath + suffix;
+			if (File.Exists(path))
+			{
+				File.Delete(path);
+			}
+		}
+	}
+}
+
+public sealed class TestAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
+{
+	public const string SchemeName = "CemsTest";
+
+	public TestAuthHandler(
+		IOptionsMonitor<AuthenticationSchemeOptions> options,
+		ILoggerFactory logger,
+		UrlEncoder encoder)
+		: base(options, logger, encoder)
+	{
+	}
+
+	protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+	{
+		var userId = Request.Headers["X-Test-User"].ToString();
+		if (string.IsNullOrWhiteSpace(userId))
+		{
+			return Task.FromResult(AuthenticateResult.NoResult());
+		}
+
+		var claims = new List<Claim>
+		{
+			new(ClaimTypes.NameIdentifier, userId),
+			new(ClaimTypes.Name, userId)
+		};
+		claims.AddRange(Request.Headers["X-Test-Roles"]
+			.ToString()
+			.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+			.Select(role => new Claim(ClaimTypes.Role, role)));
+
+		var identity = new ClaimsIdentity(claims, SchemeName);
+		var principal = new ClaimsPrincipal(identity);
+		var ticket = new AuthenticationTicket(principal, SchemeName);
+		return Task.FromResult(AuthenticateResult.Success(ticket));
 	}
 }
