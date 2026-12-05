@@ -37,6 +37,9 @@ builder.Services.AddScoped<RegistrationService>();
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
+    var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    await dbContext.Database.MigrateAsync();
+
     var roleManager = scope.ServiceProvider
         .GetRequiredService<RoleManager<IdentityRole>>();
     var userManager = scope.ServiceProvider

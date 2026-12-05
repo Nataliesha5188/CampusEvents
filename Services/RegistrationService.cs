@@ -30,6 +30,8 @@ public class RegistrationService
 			string participantId,
 			int eventId)
 	{
+		await using var transaction = await _context.Database.BeginTransactionAsync();
+
 		var eventItem = await _context.Events
 				.FirstOrDefaultAsync(eventItem =>
 						eventItem.Id == eventId);
@@ -78,10 +80,12 @@ public class RegistrationService
 		try
 		{
 			await _context.SaveChangesAsync();
+			await transaction.CommitAsync();
 			return RegistrationAttemptStatus.Success;
 		}
 		catch (DbUpdateException)
 		{
+			await transaction.RollbackAsync();
 			return RegistrationAttemptStatus.Duplicate;
 		}
 	}
