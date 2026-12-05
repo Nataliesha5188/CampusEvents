@@ -98,17 +98,10 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 		var eventId = await SeedEventAsync(ownerId, foreignOwnerId, participantId);
 		using var client = AuthenticatedClient("admin-1", RoleNames.Administrator);
 
-		var listResponse = await client.GetAsync("/Admin/Events");
-		Assert.Equal(System.Net.HttpStatusCode.OK, listResponse.StatusCode);
-		var html = await listResponse.Content.ReadAsStringAsync();
-		var tokenMatch = Regex.Match(
-			html,
-			"name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
-		Assert.True(tokenMatch.Success, "The cancellation form must include an anti-forgery token.");
-
+		var token = await GetAntiforgeryTokenAsync(client, "/Admin/Events");
 		using var content = new FormUrlEncodedContent(new Dictionary<string, string>
 		{
-			["__RequestVerificationToken"] = tokenMatch.Groups[1].Value
+			["__RequestVerificationToken"] = token
 		});
 		var cancelResponse = await client.PostAsync(
 			$"/Admin/CancelEvent/{eventId}?page=1&pageSize=10",
@@ -122,6 +115,64 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 		var savedEvent = await context.Events.AsNoTracking().SingleAsync(item => item.Id == eventId);
 		Assert.Equal(EventStatus.Cancelled, savedEvent.Status);
 		Assert.Equal(ownerId, savedEvent.OrganizerId);
+	}
+
+	[Fact]
+	public async Task ParticipantCanRegisterOnceAndCancelToReleaseCapacity()
+	{
+		var runId = Guid.NewGuid().ToString("N");
+		var ownerId = $"organizer-owner-{runId}";
+		var foreignOwnerId = $"organizer-foreign-{runId}";
+		var existingParticipantId = $"event-participant-{runId}";
+		var participantId = $"new-participant-{runId}";
+		var eventId = await SeedEventAsync(ownerId, foreignOwnerId, existingParticipantId);
+
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			context.Users.Add(CreateUser(participantId, "New Participant"));
+			await context.SaveChangesAsync();
+		}
+
+		using var client = AuthenticatedClient(participantId, "Participant");
+		var eventToken = await GetAntiforgeryTokenAsync(client, $"/Events/Details/{eventId}");
+
+		var registration = await PostWithTokenAsync(
+			client,
+			$"/Registrations/Register/{eventId}",
+			eventToken);
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, registration.StatusCode);
+
+		var duplicate = await PostWithTokenAsync(
+			client,
+			$"/Registrations/Register/{eventId}",
+			eventToken);
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, duplicate.StatusCode);
+
+		int registrationId;
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+			var registrations = await context.Registrations
+				.AsNoTracking()
+				.Where(item => item.EventId == eventId)
+				.ToListAsync();
+			Assert.Equal(2, registrations.Count);
+			registrationId = registrations.Single(item => item.ParticipantId == participantId).Id;
+		}
+
+		var mineToken = await GetAntiforgeryTokenAsync(client, "/Registrations/Mine");
+		var cancellation = await PostWithTokenAsync(
+			client,
+			$"/Registrations/Cancel/{registrationId}",
+			mineToken);
+		Assert.Equal(System.Net.HttpStatusCode.Redirect, cancellation.StatusCode);
+
+		await using var verifyScope = _factory.Services.CreateAsyncScope();
+		var verifyContext = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+		Assert.Equal(
+			1,
+			await verifyContext.Registrations.CountAsync(item => item.EventId == eventId));
 	}
 
 	[Fact]
@@ -165,6 +216,30 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 		client.DefaultRequestHeaders.Add("X-Test-User", userId);
 		client.DefaultRequestHeaders.Add("X-Test-Roles", roles);
 		return client;
+	}
+
+	private static async Task<string> GetAntiforgeryTokenAsync(HttpClient client, string path)
+	{
+		var response = await client.GetAsync(path);
+		Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+		var html = await response.Content.ReadAsStringAsync();
+		var tokenMatch = Regex.Match(
+			html,
+			"name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
+		Assert.True(tokenMatch.Success, $"{path} must include an anti-forgery token.");
+		return tokenMatch.Groups[1].Value;
+	}
+
+	private static async Task<HttpResponseMessage> PostWithTokenAsync(
+		HttpClient client,
+		string path,
+		string token)
+	{
+		using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+		{
+			["__RequestVerificationToken"] = token
+		});
+		return await client.PostAsync(path, content);
 	}
 
 	private async Task<int> SeedEventAsync(
