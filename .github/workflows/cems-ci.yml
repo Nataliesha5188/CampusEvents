@@ -27,3 +27,18 @@ jobs:
         run: dotnet test tests/CampusEvents.Tests/CampusEvents.Tests.csproj -c Release --no-restore --logger "trx;LogFileName=CemsCi.trx" --results-directory test-results
       - name: Publish
         run: dotnet publish CampusEvents.csproj -c Release --no-restore -o publish
+      - name: Package and checksum Release
+        shell: pwsh
+        run: |
+          Compress-Archive -Path publish/* -DestinationPath cems-release.zip -Force
+          $digest = (Get-FileHash cems-release.zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path cems-release.sha256 -Value $digest -NoNewline
+          "Release ZIP SHA-256: $digest" >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload Release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cems-release-${{ github.sha }}
+          path: |
+            cems-release.zip
+            cems-release.sha256
+          if-no-files-found: error
