@@ -43,3 +43,18 @@ dotnet publish CampusEvents.csproj -c Release -o publish
 ```
 
 Deploy the output as an ASP.NET Core application and configure a persistent SQLite data source, for example `Data Source=/data/app.db`."
+
+## Azure deployment
+
+The repository contains a gated `CEMS Azure Deploy` workflow. It depends on CI, verifies the Release ZIP SHA-256, authenticates with Azure OIDC, deploys to App Service and runs an HTTPS smoke test.
+
+Configure these GitHub repository values after provisioning Azure App Service:
+
+- Secret `AZURE_CLIENT_ID`
+- Secret `AZURE_TENANT_ID`
+- Secret `AZURE_SUBSCRIPTION_ID`
+- Variable `AZURE_WEBAPP_NAME`
+
+Configure `ASPNETCORE_ENVIRONMENT=Production` and the production database connection in App Service. Do not store Azure credentials or database passwords in the repository.
+
+Deployment URL: `Pending Azure resource provisioning`"
