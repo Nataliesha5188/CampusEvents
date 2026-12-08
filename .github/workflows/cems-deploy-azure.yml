@@ -52,12 +52,28 @@ jobs:
           app-name: ${{ vars.AZURE_WEBAPP_NAME }}
           package: ./deploy_package/cems-release.zip
 
+      - name: Resolve App Service default hostname
+        id: appservice
+        shell: bash
+        run: |
+          set -euo pipefail
+          hostname=$(az webapp show \
+            --resource-group cems-rg \
+            --name "${{ vars.AZURE_WEBAPP_NAME }}" \
+            --query defaultHostName \
+            --output tsv)
+          if [[ -z "$hostname" || "$hostname" == "None" ]]; then
+            echo "::error::Azure did not return the App Service default hostname."
+            exit 1
+          fi
+          echo "hostname=$hostname" >> "$GITHUB_OUTPUT"
+
       - name: Verify live HTTPS catalog
         shell: bash
         run: |
           set -euo pipefail
           curl --fail --show-error --silent --location \
             --retry 8 --retry-delay 10 --retry-connrefused --max-time 35 \
-            "https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net/Events" \
+            "https://${{ steps.appservice.outputs.hostname }}/Events" \
             --output /dev/null
-          echo "Live deployed URL: https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net" >> "$GITHUB_STEP_SUMMARY"
+          echo "Live deployed URL: https://${{ steps.appservice.outputs.hostname }}" >> "$GITHUB_STEP_SUMMARY"

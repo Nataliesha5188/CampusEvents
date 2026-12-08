@@ -46,7 +46,7 @@ Local development and automated tests use SQLite. Production Azure hosting uses 
 
 ## Azure deployment
 
-The repository contains a gated `CEMS Azure Deploy` workflow. It depends on CI, verifies the Release ZIP SHA-256, authenticates with Azure OIDC, deploys to App Service and runs an HTTPS smoke test.
+The repository contains a gated `CEMS Azure Deploy` workflow. It depends on CI, verifies the Release ZIP SHA-256, authenticates with Azure OIDC, deploys to App Service, resolves the app's Azure-assigned default hostname, and runs an HTTPS smoke test.
 
 Configure these GitHub repository values after provisioning Azure App Service:
 
@@ -74,4 +74,4 @@ dotnet ef migrations script --idempotent --context SqlServerApplicationDbContext
 
 Apply the reviewed script to the verified database using an authorized migrator identity before deploying. Restrict Azure SQL firewall rules to the migration client and the Web App's current outbound IP addresses; do not broadly allow all Azure services. Production application startup does not apply schema migrations. The SQL Server EF context can be used locally with a private `ConnectionStrings__DefaultConnection` environment variable when applying migrations; clear it after use. Never store Azure credentials, database passwords, or migration credentials in the repository or GitHub Actions.
 
-Deployment URL: `Pending Azure application deployment`
+Deployment URL: https://intercampusevents-ebaqgyfhasfnh4bf.brazilsouth-01.azurewebsites.net
