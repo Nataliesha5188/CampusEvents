@@ -42,7 +42,7 @@ Create a Release package with:
 dotnet publish CampusEvents.csproj -c Release -o publish
 ```
 
-Deploy the output as an ASP.NET Core application and configure a persistent SQLite data source, for example `Data Source=/data/app.db`."
+Local development and automated tests use SQLite. Production Azure hosting uses Azure SQL with the `SqlServerApplicationDbContext` migration set; production schema changes must be reviewed and applied with a separate migrator identity before deployment. The runtime database identity must not have permission to change the schema.
 
 ## Azure deployment
 
@@ -54,7 +54,24 @@ Configure these GitHub repository values after provisioning Azure App Service:
 - Secret `AZURE_TENANT_ID`
 - Secret `AZURE_SUBSCRIPTION_ID`
 - Variable `AZURE_WEBAPP_NAME`
+- Variable `AZURE_DEPLOY_ENABLED=true` only after the production database, schema, App Service settings, and OIDC identity are ready
 
-Configure `ASPNETCORE_ENVIRONMENT=Production` and the production database connection in App Service. Do not store Azure credentials or database passwords in the repository.
+Configure these App Service settings before deployment:
 
-Deployment URL: `Pending Azure resource provisioning`"
+- `ASPNETCORE_ENVIRONMENT=Production`
+- `DatabaseProvider=SqlServer`
+- `ConnectionStrings__DefaultConnection` with the Azure SQL runtime user's connection string
+- Enable `HTTPS Only` in the Web App's general configuration
+
+For the first production startup only, optionally set `BootstrapAdministrator__Email`, `BootstrapAdministrator__Password`, and `BootstrapAdministrator__DisplayName` as protected App Service settings for a new administrator account. The application refuses to elevate an existing non-administrator account. After confirming the account can sign in as Administrator, remove all three bootstrap settings and restart the app.
+
+Generate and review the SQL Server migration script from the solution root:
+
+```powershell
+$migrationScript = Join-Path $env:TEMP 'cems-azure-sql-idempotent.sql'
+dotnet ef migrations script --idempotent --context SqlServerApplicationDbContext -o $migrationScript
+```
+
+Apply the reviewed script to the verified database using an authorized migrator identity before deploying. Restrict Azure SQL firewall rules to the migration client and the Web App's current outbound IP addresses; do not broadly allow all Azure services. Production application startup does not apply schema migrations. The SQL Server EF context can be used locally with a private `ConnectionStrings__DefaultConnection` environment variable when applying migrations; clear it after use. Never store Azure credentials, database passwords, or migration credentials in the repository or GitHub Actions.
+
+Deployment URL: `Pending Azure application deployment`

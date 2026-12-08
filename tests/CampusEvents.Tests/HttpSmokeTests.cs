@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using CampusEvents.Data;
 using CampusEvents.Models;
 using CampusEvents.Security;
+using CampusEvents.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
@@ -112,6 +113,58 @@ public class HttpSmokeTests : IClassFixture<WebApplicationFactory<Program>>, IDi
 		var verifiedUser = await verifyUserManager.FindByIdAsync(user.Id);
 		Assert.NotNull(verifiedUser);
 		Assert.False(await verifyUserManager.IsInRoleAsync(verifiedUser, RoleNames.Organizer));
+	}
+
+	[Fact]
+	public async Task AdministratorBootstrapCreatesNewAdminButRefusesToElevateExistingUser()
+	{
+		var runId = Guid.NewGuid().ToString("N");
+		var email = $"bootstrap-admin-{runId}@test.local";
+		const string password = "BootstrapPassword1!";
+
+		await using (var scope = _factory.Services.CreateAsyncScope())
+		{
+			var bootstrapper = scope.ServiceProvider
+				.GetRequiredService<AdministratorBootstrapper>();
+			await bootstrapper.EnsureAdministratorAsync(
+				email,
+				password,
+				"Bootstrap Administrator");
+			await bootstrapper.EnsureAdministratorAsync(
+				email,
+				password,
+				"Bootstrap Administrator");
+
+			var userManager = scope.ServiceProvider
+				.GetRequiredService<UserManager<ApplicationUser>>();
+			var createdUser = await userManager.FindByEmailAsync(email);
+			Assert.NotNull(createdUser);
+			Assert.True(await userManager.CheckPasswordAsync(createdUser, password));
+			Assert.True(await userManager.IsInRoleAsync(
+				createdUser,
+				RoleNames.Administrator));
+		}
+
+		var existingUser = await CreateIdentityUserAsync(
+			$"existing-bootstrap-target-{runId}",
+			"Existing User");
+		await using var verifyScope = _factory.Services.CreateAsyncScope();
+		var verifyBootstrapper = verifyScope.ServiceProvider
+			.GetRequiredService<AdministratorBootstrapper>();
+		var userManagerForVerify = verifyScope.ServiceProvider
+			.GetRequiredService<UserManager<ApplicationUser>>();
+
+		await Assert.ThrowsAsync<InvalidOperationException>(() =>
+			verifyBootstrapper.EnsureAdministratorAsync(
+				existingUser.Email!,
+				password,
+				"Existing User"));
+
+		var verifiedExistingUser = await userManagerForVerify.FindByIdAsync(existingUser.Id);
+		Assert.NotNull(verifiedExistingUser);
+		Assert.False(await userManagerForVerify.IsInRoleAsync(
+			verifiedExistingUser,
+			RoleNames.Administrator));
 	}
 
 	[Fact]

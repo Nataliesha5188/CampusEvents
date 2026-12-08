@@ -11,9 +11,45 @@ using Microsoft.AspNetCore.RateLimiting;
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseSqlite(connectionString));
+var databaseProvider = builder.Configuration["DatabaseProvider"];
+if (string.IsNullOrWhiteSpace(databaseProvider))
+{
+    if (builder.Environment.IsProduction())
+    {
+        throw new InvalidOperationException(
+            "DatabaseProvider must be configured in Production.");
+    }
+
+    databaseProvider = "Sqlite";
+}
+
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException(
+        "Connection string 'DefaultConnection' not found.");
+
+if (databaseProvider.Equals("Sqlite", StringComparison.OrdinalIgnoreCase))
+{
+    builder.Services.AddDbContext<ApplicationDbContext>(options =>
+        options.UseSqlite(connectionString));
+}
+else if (databaseProvider.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
+{
+    builder.Services.AddDbContext<SqlServerApplicationDbContext>(options =>
+        options.UseSqlServer(connectionString));
+    builder.Services.AddScoped<ApplicationDbContext>(services =>
+        services.GetRequiredService<SqlServerApplicationDbContext>());
+}
+else
+{
+    throw new InvalidOperationException(
+        $"Unsupported DatabaseProvider '{databaseProvider}'. Use Sqlite or SqlServer.");
+}
+if (builder.Environment.IsProduction() &&
+    !databaseProvider.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
+{
+    throw new InvalidOperationException(
+        "Production requires DatabaseProvider=SqlServer.");
+}
 builder.Services.AddDatabaseDeveloperPageExceptionFilter();
 
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
@@ -35,6 +71,7 @@ builder.Services.AddControllersWithViews();
 builder.Services.AddRazorPages();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<RegistrationService>();
+builder.Services.AddScoped<AdministratorBootstrapper>();
 builder.Services.AddRateLimiter(options =>
 {
     options.AddPolicy("account-forms", httpContext =>
@@ -52,7 +89,10 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    await dbContext.Database.MigrateAsync();
+    if (!app.Environment.IsProduction())
+    {
+        await dbContext.Database.MigrateAsync();
+    }
 
     var roleManager = scope.ServiceProvider
         .GetRequiredService<RoleManager<IdentityRole>>();
@@ -70,12 +110,46 @@ using (var scope = app.Services.CreateScope())
         await roleManager.CreateAsync(
             new IdentityRole(RoleNames.Administrator));
     }
-    var user = await userManager.FindByEmailAsync("Ntest@test.com");
 
-    if (user != null &&
-        !await userManager.IsInRoleAsync(user, RoleNames.Organizer))
+    if (app.Environment.IsDevelopment())
     {
-        await userManager.AddToRoleAsync(user, RoleNames.Organizer);
+        var user = await userManager.FindByEmailAsync("Ntest@test.com");
+        if (user != null &&
+            !await userManager.IsInRoleAsync(user, RoleNames.Organizer))
+        {
+            await userManager.AddToRoleAsync(user, RoleNames.Organizer);
+        }
+    }
+
+    if (app.Environment.IsProduction())
+    {
+        var bootstrapEmail = app.Configuration["BootstrapAdministrator:Email"];
+        var bootstrapPassword = app.Configuration["BootstrapAdministrator:Password"];
+        var bootstrapDisplayName = app.Configuration["BootstrapAdministrator:DisplayName"];
+        var bootstrapSettingsProvided = new[]
+        {
+            bootstrapEmail,
+            bootstrapPassword,
+            bootstrapDisplayName
+        }.Any(value => !string.IsNullOrWhiteSpace(value));
+
+        if (bootstrapSettingsProvided)
+        {
+            if (string.IsNullOrWhiteSpace(bootstrapEmail) ||
+                string.IsNullOrWhiteSpace(bootstrapPassword) ||
+                string.IsNullOrWhiteSpace(bootstrapDisplayName))
+            {
+                throw new InvalidOperationException(
+                    "BootstrapAdministrator:Email, Password, and DisplayName must all be configured together.");
+            }
+
+            var bootstrapper = scope.ServiceProvider
+                .GetRequiredService<AdministratorBootstrapper>();
+            await bootstrapper.EnsureAdministratorAsync(
+                bootstrapEmail,
+                bootstrapPassword,
+                bootstrapDisplayName);
+        }
     }
 }
 // Configure the HTTP request pipeline.

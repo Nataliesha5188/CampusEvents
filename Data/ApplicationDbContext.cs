@@ -11,6 +11,11 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
 	{
 	}
 
+	protected ApplicationDbContext(DbContextOptions options)
+			: base(options)
+	{
+	}
+
 	public DbSet<Event> Events { get; set; }
 
 	public DbSet<Category> Categories { get; set; }
@@ -23,10 +28,17 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
 
 		builder.Entity<Category>(entity =>
 		{
-			entity.Property(category => category.Name)
+			var name = entity.Property(category => category.Name)
 				.IsRequired()
-				.HasMaxLength(100)
-				.UseCollation("NOCASE");
+				.HasMaxLength(100);
+			if (Database.IsSqlite())
+			{
+				name.UseCollation("NOCASE");
+			}
+			else if (Database.IsSqlServer())
+			{
+				name.UseCollation("Latin1_General_100_CI_AS_SC");
+			}
 			entity.HasIndex(category => category.Name).IsUnique();
 		});
 
