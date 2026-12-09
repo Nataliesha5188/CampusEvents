@@ -1,10 +1,19 @@
 @model CampusEvents.ViewModels.EventSearchViewModel
 
 @{
-    ViewData["Title"] = "Index";
+    ViewData["Title"] = "Events";
 }
 
-<h1>Upcoming Campus Events</h1>
+<header class="page-heading catalog-heading">
+    <div>
+        <h1>Upcoming Campus Events</h1>
+        <p>Discover activities and opportunities happening on campus.</p>
+    </div>
+    <p class="catalog-sort-note">
+        <strong>Sorted by date</strong>
+        <span>Upcoming events appear earliest first.</span>
+    </p>
+</header>
 
 @if (TempData["ErrorMessage"] is string errorMessage)
 {
@@ -78,9 +87,13 @@
     </div>
 </form>
 
-<p>Total Count: @Model.TotalCount</p>
-<p>Total Pages: @Model.TotalPages</p>
-<p>Current Page: @Model.CurrentPage</p>
+<div class="catalog-summary" aria-live="polite">
+    <span><strong>@Model.TotalCount</strong> upcoming events</span>
+    @if (Model.TotalPages > 0)
+    {
+        <span>Page <strong>@Model.CurrentPage</strong> of <strong>@Model.TotalPages</strong></span>
+    }
+</div>
 @if (Model.Events.Count == 0)
 {
     <p role="status">
@@ -103,29 +116,23 @@ else
                     </a>
                 </h3>
 
-                <p>
-                    <strong>Category:</strong>
-                    @eventItem.Category?.Name
-                </p>
+                <p class="event-card-category">@eventItem.Category?.Name</p>
 
-                <p>
-                    <strong>Location:</strong>
-                    @eventItem.Location
-                </p>
-
-                <p>
-                    <strong>Starts:</strong>
-                    <time>
-                        @eventItem.StartDateTime.ToString("f")
-                    </time>
-                </p>
+                <div class="event-card-details">
+                    <p>
+                        <strong>Location</strong>
+                        <span>@eventItem.Location</span>
+                    </p>
+                    <p>
+                        <strong>Starts</strong>
+                        <time datetime="@eventItem.StartDateTime.ToString("yyyy-MM-ddTHH:mm:ss")">
+                            @eventItem.StartDateTime.ToString("f")
+                        </time>
+                    </p>
+                </div>
             </article>
         }
     </section>
-    
-    <p class="event-page-status">
-        Page @Model.CurrentPage of @Model.TotalPages
-    </p>
 
     <p class="event-result-count">
         Showing
@@ -136,39 +143,29 @@ else
         @Model.TotalCount
         events
     </p>
-    @if (Model.CurrentPage > 1)
-    {
-        <a asp-controller="Events" asp-action="Index" asp-route-search="@Model.Search" asp-route-categoryId="@Model.CategoryId"
-           asp-route-page="1" asp-route-pageSize="@Model.PageSize" class="event-page-link">
-            First
-        </a>
-    }
-    @if (Model.CurrentPage < Model.TotalPages)
-    {
-        @if (Model.CurrentPage < Model.TotalPages)
-        {
-            <a asp-controller="Events" asp-action="Index" asp-route-search="@Model.Search" asp-route-categoryId="@Model.CategoryId"
-               asp-route-page="@(Model.CurrentPage + 1)" asp-route-pageSize="@Model.PageSize" class="event-page-link" rel="next">
-                Next
-
-            </a>
-        }
-
-    }
     @if (Model.TotalPages > 1)
     {
         <nav class="event-pagination" aria-label="Event results pages">
+            <span class="event-page-status">Page @Model.CurrentPage of @Model.TotalPages</span>
             <div class="event-pagination-actions">
-
                 @if (Model.CurrentPage > 1)
                 {
                     <a asp-controller="Events" asp-action="Index" asp-route-search="@Model.Search"
-                       asp-route-categoryId="@Model.CategoryId" asp-route-page="@(Model.CurrentPage - 1)" class="event-page-link"
-                       rel="prev">
-                        Previous
-                    </a>
+                       asp-route-categoryId="@Model.CategoryId" asp-route-page="1" asp-route-pageSize="@Model.PageSize"
+                       class="event-page-link">First</a>
+                    <a asp-controller="Events" asp-action="Index" asp-route-search="@Model.Search"
+                       asp-route-categoryId="@Model.CategoryId" asp-route-page="@(Model.CurrentPage - 1)"
+                       asp-route-pageSize="@Model.PageSize" class="event-page-link" rel="prev">Previous</a>
                 }
-
+                @if (Model.CurrentPage < Model.TotalPages)
+                {
+                    <a asp-controller="Events" asp-action="Index" asp-route-search="@Model.Search"
+                       asp-route-categoryId="@Model.CategoryId" asp-route-page="@(Model.CurrentPage + 1)"
+                       asp-route-pageSize="@Model.PageSize" class="event-page-link" rel="next">Next</a>
+                    <a asp-controller="Events" asp-action="Index" asp-route-search="@Model.Search"
+                       asp-route-categoryId="@Model.CategoryId" asp-route-page="@Model.TotalPages"
+                       asp-route-pageSize="@Model.PageSize" class="event-page-link">Last</a>
+                }
             </div>
         </nav>
     }
